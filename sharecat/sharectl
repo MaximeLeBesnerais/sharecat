@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Linux MTA v1 JSON-lines process interface. See docs/GUI_API.md."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import threading
+from datetime import datetime
+
+BIN = Path(__file__).resolve().parent / 'target/release'
+HOME = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config') / 'mta-share'
+CONFIG = HOME / 'config.json'
+PENDING = HOME / 'restore.json'
+ENV = dict(os.environ, LC_ALL='C', SHARECAT_EXTERNAL_VPN='1', SHARECAT_SYSTEM_AGENT='1')
+child = None
+cancelled = False
+
+
+# Keep diagnostics useful after the desktop window exits. Record known
+# milestones only. Raw engine output can include paths, credentials and keys.
+STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state') / 'mta-share'
+LOG = STATE/'events.jsonl'
+operation = 'unknown'
+STAGES = (
+    'MTA scan response installed', 'MTA scan response fallback',
+    'STATUS characteristic read', 'Incoming P2P write', 'Failed to process P2P write',
+    'Unverified incoming bond', 'Incoming owner mismatch', 'Received P2P info from sender',
+    'Failed to derive session key', 'NM D-Bus connection failed', 'Restored Wi-Fi connection',
+    'Could not restore Wi-Fi', 'Incoming offer accepted', 'Incoming offer declined',
+    'Incoming offer expired', 'cancelled: SIGTERM', 'cancelled: SIGINT',
+    'Device or resource busy', 'Transport endpoint is not connected',
+    'Releasing unresolved LE connection', 'unexpected ATT opcode',
+    'MTA ready over encrypted ATT', 'direct ATT timeout', 'direct ATT failed',
+    'direct ATT attempt', 'opening LE link', 'LE ConnectDevice', 'GATT/MTA service',
+    'CHAR_STATUS read failed', 'ATT disconnected', 'Authentication Failed',
+    'TLS/WSS sender server listening', 'P2P GO setup', 'P2P GO active',
+    'Xiaomi warmup stage 1', 'Xiaomi warmup settled', 'writing CHAR_P2P',
+    'P2pInfo write failed', 'CHAR_P2P write failed', 'WebSocket connected',
+    'WebSocket handshake failed', 'Version negotiation acknowledged',
+    'Phone acknowledged sendRequest', 'download started', 'download finished',
+    'Wi-Fi restoration complete', 'Wi-Fi restore warning', 'Restoring Wi-Fi',
+    'permission denied', 'passwordless sudo', 'not connected', 'timed out',
+    '超时', 'Another sharectl operation', 'VPN restoration pending',
+    'Disconnect your VPN', 'Choose existing files', 'Choose a wireless interface',
+)
+
+
+STATUS_PREFIXES = {
+    '启动接收模式': 'receive_start', '正在广播为': 'advertising',
+    '已接收并解密 P2P': 'received_wifi_info', '已接收 P2P': 'received_wifi_info',
+    '连接到 WiFi': 'joining_phone_wifi', '✅ 已连接': 'joined_phone_wifi',
+    '连接到 WebSocket': 'connecting_to_sender',
+    '准备发送': 'preparing', '打包文件': 'packing', '服务器启动于端口': 'server_ready',
+    '连接手机蓝牙': 'bluetooth_connect', '创建 Wi-Fi Direct': 'wifi_setup',
+    '热点已创建': 'wifi_ready', '小米设备预热': 'xiaomi_warmup',
+    '已获取热点信息': 'send_wifi_info', '等待手机连接': 'wait_for_phone',
+    '已发送文件请求': 'wait_for_acceptance', '传输完成': 'transfer_complete',
+    '接收端拒绝': 'rejected', '传输失败': 'transfer_failed',
+    '已恢复 Wi-Fi': 'wifi_restored', 'Wi-Fi 恢复警告': 'wifi_restore_warning',
+}
+
+
+def diagnosis(text):
+    reason = next((s for s in STAGES if s.lower() in text.lower()), 'unclassified')
+    codes = re.findall(r'os error [0-9]{1,4}|ATT request [0-9a-f]{2} failed: [0-9a-f]{2}|org\.bluez\.Error\.[A-Za-z]{1,35}',text)
+    return reason, codes[:2]
+
+
+def record(event, **data):
+    try:
+        STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
+        row = dict(time=datetime.now().astimezone().isoformat(timespec='milliseconds'),
+                   pid=os.getpid(),operation=operation,event=event,**data)
+        with (STATE/'log.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            if LOG.exists() and LOG.stat().st_size >= 512*1024:
+                os.replace(LOG,STATE/'events.jsonl.1')
+            with LOG.open('a') as stream:
+                stream.write(json.dumps(row)+'\n')
+    except OSError:
+        # A full disk must never prevent cleanup.
+        pass
+
+
+def drain_diagnostics(stream):
+    with stream:
+        for line in stream:
+            reason,codes=diagnosis(line)
+            if reason != 'unclassified' or codes:
+                record('engine',stage=reason,codes=codes)
+            try:
+                sys.stderr.write(line)
+            except (BrokenPipeError,OSError):
+                pass
+
+
+def emit(event, **fields):
+    if event == 'error':
+        reason,codes=diagnosis(fields.get('message',''))
+        record('error',reason=reason,codes=codes)
+    elif event == 'status' and 'vpn' in fields:
+        record('network',vpn_count=len(fields['vpn']),unmanaged_count=len(fields['unmanaged']),
+               recovery_pending=fields['recovery_pending'])
+    elif event == 'status':
+        message = fields.get('message', '')
+        for prefix, stage in STATUS_PREFIXES.items():
+            if message.startswith(prefix):
+                record('status', stage=stage)
+                break
+    elif event in ('finished','scan_started','scan_finished','complete','vpn_blocked',
+                   'listening','offer','vpn_paused','vpn_restored'):
+        record(event,**{k:v for k,v in fields.items() if k in ('ok','count','automatic') and isinstance(v,(bool,int))})
+    try:
+        print(json.dumps(dict(fields, event=event, api=1), ensure_ascii=False), flush=True)
+    except BrokenPipeError:
+        # The GUI went away. Never let a broken event pipe skip VPN cleanup.
+        stop()
+        with open(os.devnull, 'w') as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(mode='w', dir=HOME, delete=False) as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+
+
+def command(*argv, timeout=30):
+    return sp.run(argv, env=ENV, timeout=timeout, stdin=sp.DEVNULL,
+                  stdout=sp.PIPE, check=True, text=True).stdout.strip()
+
+
+def display_name(value):
+    value = value.strip()
+    if not value or not value.isprintable():
+        raise ValueError('Choose a nonempty printable display name')
+    return value
+
+
+def destination(value):
+    if not str(value).strip():
+        raise ValueError('Choose a download folder')
+    folder = Path(value).expanduser().absolute()
+    if folder.exists() and not folder.is_dir():
+        raise ValueError('Download destination is not a directory')
+    return str(folder)
+
+
+def mac(value):
+    if not isinstance(value, str) or not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', value):
+        raise ValueError('Expected Bluetooth address')
+    return value.upper()
+
+
+def bonds():
+    result = {}
+    for line in command('bluetoothctl', 'devices', 'Bonded', timeout=6).splitlines():
+        if line.startswith('Device '):
+            _, address, name = line.split(' ', 2)
+            result[mac(address)] = name
+    return result
+
+
+def wifi():
+    return sorted(p.name for p in Path('/sys/class/net').iterdir()
+                  if (p/'wireless').exists() or (p/'phy80211').exists())
+
+
+def vpns():
+    active = []
+    if shutil.which('mullvad'):
+        state = command('mullvad', 'status').splitlines()[0].lower()
+        if not state.startswith('disconnected'):
+            active.append('mullvad')
+    for hook in sorted((HOME/'vpn.d').glob('*')):
+        if hook.is_file() and os.access(hook, os.X_OK):
+            state = command(str(hook), 'status')
+            if state == 'connected':
+                active.append('hook:'+hook.name)
+            elif state != 'disconnected':
+                raise ValueError('Invalid VPN status from '+hook.name)
+    unmanaged = set()
+    for line in command('nmcli','-t','-f','DEVICE,TYPE,STATE','device').splitlines():
+        dev, kind, state = line.rsplit(':', 2)
+        if kind in ('wireguard','tun','ip-tunnel') and ('externally' in state or (kind != 'wireguard' and state.startswith('connected'))):
+            unmanaged.add(dev)
+    for line in command('nmcli','-t','-f','UUID,TYPE,DEVICE','con','show','--active').splitlines():
+        uuid, kind, dev = line.split(':', 2)
+        if kind == 'vpn':
+            unmanaged.discard(dev)
+        if kind == 'vpn' or (kind == 'wireguard' and dev not in unmanaged):
+            active.append('nm:'+uuid)
+    if 'mullvad' in active:
+        unmanaged.discard('wg0-mullvad')
+    return active, sorted(unmanaged)
+
+
+def switch(key, up):
+    if key == 'mullvad':
+        command('mullvad','connect' if up else 'disconnect','--wait',timeout=50)
+    elif re.fullmatch('nm:[a-fA-F0-9-]{36}',key):
+        command('nmcli','-w','25','connection','up' if up else 'down','uuid',key[3:])
+    elif key.startswith('hook:') and Path(key[5:]).name == key[5:] and key[5:] not in ('','.','..'):
+        command(str(HOME/'vpn.d'/key[5:]),'up' if up else 'down')
+    else:
+        raise ValueError('Unknown VPN provider')
+
+
+def reconcile_connected():
+    """Retire a stale Mullvad restore only under the operation lock."""
+    if not PENDING.exists():
+        return
+    pending = json.loads(PENDING.read_text())
+    if 'mullvad' in pending and shutil.which('mullvad'):
+        state = command('mullvad', 'status').partition('\n')[0].strip().lower()
+        if state == 'connected' or state.startswith('connected to '):
+            save(PENDING, [key for key in pending if key != 'mullvad'])
+
+
+def restore():
+    pending = json.loads(PENDING.read_text()) if PENDING.exists() else []
+    errors = []
+    for key in reversed(pending.copy()):
+        try:
+            switch(key, True)
+            pending.remove(key)
+            save(PENDING,pending)
+        except Exception as e:
+            errors.append(str(e))
+    if errors:
+        raise RuntimeError('VPN restoration incomplete. Run sharectl recover. '+' '.join(errors))
+
+
+def stop(*_):
+    global cancelled
+    cancelled = True
+    if child and child.poll() is None:
+        child.terminate()
+
+
+def run_backend(argv, enrollment=None):
+    global child
+    if cancelled:
+        return False
+    child = sp.Popen(argv, env=ENV, stdout=sp.PIPE, stderr=sp.PIPE, text=True, errors='replace', start_new_session=True)
+    diagnostics = threading.Thread(target=drain_diagnostics,args=(child.stderr,),daemon=True)
+    diagnostics.start()
+    record('backend_started',child_pid=child.pid)
+    if cancelled:
+        stop()
+    ok = False
+    try:
+        for line in child.stdout:
+            item = json.loads(line)
+            event = item.pop('event')
+            if enrollment is not None:
+                if event == 'offer':
+                    if item.get('enroll') is not True or item.get('automatic') is not False or enrollment:
+                        raise ValueError('Expected one verified manual enrollment offer')
+                    enrollment['address'] = mac(item.get('bond'))
+                if event == 'complete' and item.get('files') and 'address' in enrollment:
+                    enrollment['received'] = True
+            if event == 'finished':
+                ok = item.get('ok') is True
+            else:
+                emit(event, **item)
+    finally:
+        if sys.exc_info()[0] and child.poll() is None:
+            child.terminate()
+        code = child.wait()
+        diagnostics.join(timeout=2)
+        record('backend_exit',code=code,cancelled=cancelled)
+        child.stdout.close()
+        child = None
+    return ok and code == 0 and not cancelled
+
+
+def transfer(argv, policy, enrollment=None):
+    if not os.access(argv[0], os.X_OK):
+        raise ValueError('Build release binaries first')
+    if PENDING.exists() and json.loads(PENDING.read_text()):
+        raise RuntimeError('VPN restoration pending. Run sharectl recover first')
+    pending = []
+    try:
+        if policy == 'require-off':
+            active, unknown = vpns()
+            if active or unknown:
+                emit('vpn_blocked', active=active, unmanaged=unknown)
+                raise RuntimeError('Disconnect your VPN before sharing: '+', '.join(active+unknown))
+        elif policy == 'auto':
+            active, unknown = vpns()
+            emit('vpn', active=active, unmanaged=unknown)
+            for key in active:
+                if cancelled:
+                    return False
+                pending.append(key)
+                save(PENDING,pending)
+                switch(key, False)
+                emit('vpn_paused', provider=key)
+        return run_backend(argv, enrollment)
+    finally:
+        if pending:
+            restore()
+            emit('vpn_restored', providers=pending)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def main():
+    parser = Parser(description=__doc__)
+    sub = parser.add_subparsers(dest='op',required=True)
+    for name in ('status','bonds','forget','recover'):
+        sub.add_parser(name)
+    sub.add_parser('remember').add_argument('address')
+    sub.add_parser('mode').add_argument('mode',choices=['ask','owner'])
+    sub.add_parser('scan').add_argument('--seconds',type=int,default=6)
+    settings = sub.add_parser('settings')
+    settings.add_argument('--name',type=display_name)
+    settings.add_argument('--out',type=destination)
+    send = sub.add_parser('send')
+    send.add_argument('--address',required=True)
+    send.add_argument('--brand',default='')
+    send.add_argument('--5ghz',dest='five',action='store_true')
+    send.add_argument('files',nargs='+',type=Path)
+    receive = sub.add_parser('receive')
+    receive.add_argument('--out',type=destination)
+    receive.add_argument('--enroll',action='store_true',help='Accept one verified offer manually and save its sender as owner')
+    for p in (send,receive):
+        p.add_argument('--name',type=display_name)
+        p.add_argument('--iface')
+        p.add_argument('--vpn',choices=['require-off','auto','keep'],default='require-off')
+    args = parser.parse_args()
+    global operation
+    op = operation = args.op
+    record("start")
+    HOME.mkdir(mode=0o700,parents=True,exist_ok=True)
+    lock = (HOME/'lock').open('a')
+    read_settings = op == 'settings' and args.name is None and args.out is None
+    if op not in ('status','bonds') and not read_settings:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('Another sharectl operation is active')
+    if op == 'recover':
+        reconcile_connected()
+        restore()
+        return True
+    config = json.loads(CONFIG.read_text()) if CONFIG.exists() else {'mode':'ask','owner':None}
+    config.setdefault('name','ShareCat')
+    config.setdefault('out',str(Path.home()/'Downloads'/'ShareCat'))
+    if config.get('mode') not in ('owner','ask'):
+        raise ValueError('Invalid receive policy')
+    if op == 'status':
+        active, unknown = vpns()
+        emit('status',config=config,interfaces=wifi(),vpn=active,unmanaged=unknown,
+             recovery_pending=PENDING.exists() and bool(json.loads(PENDING.read_text())))
+    elif op == 'settings':
+        if args.name is not None or args.out is not None:
+            config.update(name=args.name or config['name'],out=args.out or config['out'])
+            save(CONFIG,config)
+        emit('config',**config)
+    elif op == 'bonds':
+        for address,name in bonds().items():
+            emit('bond',address=address,name=name)
+    elif op in ('remember','forget','mode'):
+        if op == 'remember':
+            address = mac(args.address)
+            if address not in bonds():
+                raise ValueError('Pair the phone in Bluetooth settings first')
+            config.update(owner=address,mode='ask')
+        elif op == 'forget':
+            config.update(owner=None,mode='ask')
+        else:
+            if args.mode == 'owner' and config.get('owner') not in bonds():
+                raise ValueError('Remember a bonded phone first')
+            config['mode'] = args.mode
+        save(CONFIG,config)
+        emit('config',**config)
+    elif op == 'scan':
+        return run_backend([BIN/'sharecat-send-cli','scan','--seconds',str(args.seconds)])
+    else:
+        enrollment = None
+        name = display_name(args.name or config['name'])
+        devices = wifi()
+        iface = args.iface or (devices[0] if devices else None)
+        if iface not in devices:
+            raise ValueError('Choose a wireless interface from status')
+        if op == 'send':
+            if not all(p.is_file() for p in args.files):
+                raise ValueError('Choose existing files')
+            argv = [BIN/'sharecat-send-cli','send','--address',mac(args.address),
+                    '--iface',iface,'--sender-name',name]
+            if args.brand.lower() in ('xiaomi','redmi','poco'):
+                argv.append('--xiaomi')
+            if not args.five:
+                argv.append('--no-5ghz')
+            argv.extend(['--',*map(str,args.files)])
+        else:
+            argv = [BIN/'sharecat-headless','--ipc','--once','--no-vpn','--iface',iface,
+                    '--name',name,'--out',destination(args.out or config['out'])]
+            record('policy', mode='enroll' if args.enroll else config['mode'])
+            if args.enroll:
+                enrollment = {}
+                argv.append('--enroll')
+            elif config['mode']=='owner':
+                owner = mac(config.get('owner'))
+                if owner not in bonds():
+                    raise ValueError('Remembered bond missing. Owner mode stays locked')
+                argv.extend(['--owner',owner])
+        ok = transfer(argv,args.vpn,enrollment)
+        if ok and enrollment is not None:
+            if not enrollment.get('received') or enrollment['address'] not in bonds():
+                raise ValueError('Owner unchanged. No completed file from a current bond')
+            config.update(owner=enrollment['address'],mode='owner')
+            save(CONFIG,config)
+            emit('config',**config)
+        return ok
+    return True
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    for sig in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP):
+        signal.signal(sig,stop)
+    try:
+        success = main()
+    except Exception as exc:
+        emit('error',message=str(exc))
+        success = False
+    emit('finished',ok=success)
+    sys.exit(0 if success else 1)

@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ShareCat
+GenericName=Phone File Transfer
+Comment=Send and receive files with your phone without an account
+Exec=sharecat-gtk
+Icon=phone
+Terminal=false
+Categories=Utility;
+Keywords=Xiaomi;Share;MTA;transfer;receive;send;phone;
+StartupNotify=true
+StartupWMClass=sharecat-gtk
+Actions=Settings;
+
+[Desktop Action Settings]
+Name=Settings
+Exec=sharecat-gtk --settings

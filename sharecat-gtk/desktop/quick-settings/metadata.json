@@ -1,0 +1,7 @@
+{
+  "uuid": "sharecat@local",
+  "name": "ShareCat",
+  "description": "Receive a single nearby transfer from Quick Settings. Turn the tile off to stop.",
+  "shell-version": ["46"],
+  "version": 1
+}

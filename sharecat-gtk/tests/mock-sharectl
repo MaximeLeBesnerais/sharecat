@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""No networking or filesystem changes. Use only as a test process."""
+import sys,os,json,time
+
+def emit(event,**kwargs):
+    print(json.dumps(dict(api=1,event=event,**kwargs)),flush=True)
+args=sys.argv[1:]
+cmd=args[0]
+config=dict(name='ShareCat',out='/home/demo/Downloads/ShareCat',mode='ask',owner=None)
+if cmd=='status':
+    emit('status',config=config,interfaces=['wifi0'],vpn=['mullvad'] if os.getenv('MOCK_VPN') else [],unmanaged=[],recovery_pending=False)
+elif cmd=='settings':
+    emit('config',**config)
+elif cmd=='scan':
+    emit('scan_started',seconds=1)
+    for i,name in enumerate(['Xiaomi 17 Ultra','Redmi Note 14']):
+        time.sleep(.2)
+        emit('device',name=name,address=f'AB:CD:00:11:22:0{i}',brand='Xiaomi',rssi=-42-i*19,sender_id='1234',supports_5ghz=True)
+    emit('scan_finished',count=2)
+elif cmd in ('send','receive'):
+    assert args[args.index('--vpn')+1]=='require-off'
+    if os.getenv('MOCK_VPN'):
+        emit('vpn_blocked',active=['mullvad'],unmanaged=[])
+        emit('finished',ok=False)
+        sys.exit(1)
+    if cmd=='receive':
+        emit('listening',name='ShareCat')
+        emit('offer',sender='Test phone',file='Photo.jpg',count=1,bytes=3200,automatic=False)
+        if json.loads(sys.stdin.readline())!={'accept':True}:
+            emit('finished',ok=False)
+            sys.exit(1)
+    total_bytes=8*1024*1024
+    for percent in [10,45,100]:
+        sent_bytes=total_bytes*percent//100
+        if cmd=='send':
+            emit('progress',percent=percent,total=100,bytes_sent=sent_bytes,bytes_total=total_bytes,elapsed_ms=percent*4)
+        else:
+            emit('progress',percent=percent,received=sent_bytes,total=total_bytes)
+        time.sleep(.1)
+    emit('complete',files=['Photo.jpg'])
+elif cmd!='bonds':
+    sys.exit(2)
+emit('finished',ok=True)

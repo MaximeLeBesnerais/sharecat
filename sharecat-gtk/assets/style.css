@@ -1,0 +1,298 @@
+/* Use the desktop palette and GTK button states. */
+@define-color xs_accent @theme_selected_bg_color;
+@define-color xs_success @success_color;
+@define-color xs_warn @warning_color;
+@define-color xs_danger @error_color;
+.app-title, .big-action-title { font-weight: bold; }
+.group {
+  border-radius: 12px;
+  background: alpha(@theme_base_color, .68);
+  border: 1px solid alpha(@theme_fg_color, .12);
+}
+.group separator { background: alpha(@theme_fg_color, .12); }
+button.big-action { padding: 16px 18px; border-radius: 10px; }
+.big-action-subtitle { font-size: .93rem; color: alpha(@theme_fg_color, .78); }
+.detail { padding: 6px 18px; min-height: 36px; }
+button.detail-action { padding: 0; border: none; }
+
+/* ---------- page & typography ---------- */
+
+.page {
+  padding: 20px 26px 24px 26px;
+}
+
+.home-page {
+  padding: 28px 32px 26px 32px;
+}
+
+.hero-title {
+  font-size: 1.32rem;
+  font-weight: bold;
+}
+
+.hero-subtitle {
+  color: alpha(@theme_fg_color, 0.78);
+  font-size: 0.98rem;
+}
+
+.section-title {
+  font-size: 1rem;
+  font-weight: bold;
+}
+
+.muted {
+  color: alpha(@theme_fg_color, 0.76);
+}
+
+.small {
+  font-size: 0.88rem;
+}
+
+.label-warn {
+  color: mix(@xs_warn, @theme_fg_color, 0.48);
+  font-weight: bold;
+}
+
+.label-error {
+  color: mix(@xs_danger, @theme_fg_color, 0.36);
+  font-weight: bold;
+}
+
+.label-ok {
+  color: mix(@xs_success, @theme_fg_color, 0.48);
+  font-weight: bold;
+}
+
+/* ---------- cards ---------- */
+
+.card,
+.warning-card,
+.danger-card,
+.info-card {
+  border-radius: 12px;
+  padding: 16px;
+  border: 1px solid alpha(@theme_fg_color, 0.11);
+  background-color: alpha(@theme_fg_color, 0.045);
+}
+
+.warning-card {
+  background-color: alpha(@xs_warn, 0.14);
+  border: 1px solid alpha(@xs_warn, 0.48);
+  padding: 14px 16px;
+}
+
+.warning-icon {
+  color: mix(@xs_warn, @theme_fg_color, 0.40);
+}
+
+.warning-title {
+  color: mix(@xs_warn, @theme_fg_color, 0.48);
+  font-weight: bold;
+  font-size: 0.96rem;
+}
+
+.danger-card {
+  background-color: alpha(@xs_danger, 0.13);
+  border: 1px solid alpha(@xs_danger, 0.45);
+}
+
+.small-button {
+  padding: 6px 12px;
+  min-height: 28px;
+  font-size: 0.88rem;
+  border-radius: 9px;
+}
+
+.link-button {
+  background-color: transparent;
+  background-image: none;
+  color: mix(@xs_accent, @theme_fg_color, 0.42);
+  font-weight: bold;
+  border: none;
+  box-shadow: none;
+  padding: 4px 8px;
+  min-height: 26px;
+}
+
+.link-button:hover {
+  background-color: alpha(@xs_accent, 0.12);
+  background-image: none;
+}
+
+.link-button:active {
+  background-color: alpha(@xs_accent, 0.20);
+  background-image: none;
+}
+
+/* ---------- status pills ---------- */
+
+.status-pill {
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 0.82rem;
+  font-weight: bold;
+  background-color: alpha(@theme_fg_color, 0.09);
+  color: alpha(@theme_fg_color, 0.80);
+}
+
+.pill-ok {
+  background-color: alpha(@xs_success, 0.18);
+  color: mix(@xs_success, @theme_fg_color, 0.48);
+}
+
+.pill-warn {
+  background-color: alpha(@xs_warn, 0.20);
+  color: mix(@xs_warn, @theme_fg_color, 0.48);
+}
+
+.pill-error {
+  background-color: alpha(@xs_danger, 0.18);
+  color: mix(@xs_danger, @theme_fg_color, 0.36);
+}
+
+.pill-muted {
+  background-color: alpha(@theme_fg_color, 0.09);
+  color: alpha(@theme_fg_color, 0.78);
+}
+
+/* ---------- device & bond lists ---------- */
+
+list.device-list,
+list.file-list {
+  background-color: transparent;
+}
+
+.device-row {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  margin-bottom: 2px;
+}
+
+.device-row:hover {
+  background-color: alpha(@theme_fg_color, 0.06);
+}
+
+.device-row:selected,
+.device-selected {
+  background-color: alpha(@xs_accent, 0.18);
+  border: 1px solid alpha(@xs_accent, 0.48);
+  color: @theme_fg_color;
+}
+
+.device-row:selected:hover,
+.device-selected:hover {
+  background-color: alpha(@xs_accent, 0.24);
+}
+
+.device-name {
+  font-weight: bold;
+}
+
+.device-meta {
+  color: alpha(@theme_fg_color, 0.74);
+  font-size: 0.85rem;
+}
+
+/* ---------- file list ---------- */
+
+.file-row {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background-color: alpha(@theme_fg_color, 0.04);
+  border: 1px solid alpha(@theme_fg_color, 0.09);
+  margin-bottom: 4px;
+}
+
+.file-row:hover {
+  background-color: alpha(@theme_fg_color, 0.07);
+}
+
+.file-name {
+  font-weight: bold;
+}
+
+/* ---------- progress ---------- */
+
+.progress-card {
+  background-color: alpha(@theme_fg_color, 0.045);
+  border: 1px solid alpha(@theme_fg_color, 0.11);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.progress-bar {
+  min-height: 10px;
+}
+
+.status-bar {
+  background-color: alpha(@theme_fg_color, 0.045);
+  border-top: 1px solid alpha(@theme_fg_color, 0.10);
+  padding: 7px 16px;
+}
+
+.status-bar-error {
+  background-color: alpha(@xs_danger, 0.12);
+  border-top: 1px solid alpha(@xs_danger, 0.36);
+}
+
+/* ---------- offer & empty states ---------- */
+
+.offer-title {
+  font-size: 1.15rem;
+  font-weight: bold;
+}
+
+.offer-meta-card {
+  background-color: alpha(@theme_fg_color, 0.05);
+  border: 1px solid alpha(@theme_fg_color, 0.10);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.owner-badge {
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.78rem;
+  font-weight: bold;
+  background-color: alpha(@xs_accent, 0.18);
+  color: mix(@xs_accent, @theme_fg_color, 0.42);
+}
+
+.empty-title {
+  font-weight: bold;
+  font-size: 1.05rem;
+}
+
+.empty-subtitle {
+  color: alpha(@theme_fg_color, 0.74);
+  font-size: 0.9rem;
+}
+
+/* ---------- wrapping action flow ---------- */
+
+.flow-actions {
+  background-color: transparent;
+}
+
+.flow-actions > flowboxchild {
+  padding: 0;
+  background-color: transparent;
+}
+
+/* ---------- expander polish ---------- */
+
+expander > title {
+  font-weight: bold;
+  font-size: 0.92rem;
+  color: alpha(@theme_fg_color, 0.86);
+  padding: 4px 2px;
+}
+
+/* File manager picker */
+window.picker .page { padding: 16px 20px 18px; }
+window.picker .hero-title { font-size: 1.32rem; }
+window.picker .card { padding: 12px; border-radius: 14px; }
+window.picker .device-row { padding: 6px 10px; border-radius: 10px; }
+window.picker .status-bar { padding: 4px 16px; }
+.send-rate { font-weight: 700; font-feature-settings: "tnum"; }

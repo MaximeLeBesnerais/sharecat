@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3d8bfd"/>
+      <stop offset="0.55" stop-color="#6a5af9"/>
+      <stop offset="1" stop-color="#b141d8"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e3a8a"/>
+      <stop offset="1" stop-color="#0b1a4a"/>
+    </linearGradient>
+  </defs>
+
+  <!-- app tile -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
+
+  <!-- wireless transfer arcs -->
+  <path d="M84 34 A26 26 0 0 1 106 54" fill="none" stroke="#ffffff" stroke-opacity="0.88" stroke-width="6" stroke-linecap="round"/>
+  <path d="M88 44 A14 14 0 0 1 99 54" fill="none" stroke="#ffffff" stroke-opacity="0.88" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="86" cy="57" r="4.5" fill="#ffffff"/>
+
+  <!-- phone -->
+  <rect x="26" y="18" width="48" height="92" rx="13" fill="#ffffff"/>
+  <rect x="32" y="28" width="36" height="66" rx="6" fill="url(#screen)"/>
+
+  <!-- photo on the phone screen -->
+  <circle cx="57" cy="43" r="5" fill="#ffd166"/>
+  <path d="M35 86 L46 64 L54 76 L59 69 L66 86 Z" fill="#7ee2b8"/>
+
+  <!-- home indicator -->
+  <rect x="43" y="100" width="14" height="4" rx="2" fill="#6a5af9" fill-opacity="0.55"/>
+
+  <!-- receive badge -->
+  <circle cx="92" cy="91" r="15" fill="#ffd166"/>
+  <path d="M92 83 V97" stroke="#1e293b" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M86 91.5 L92 98 L98 91.5" fill="none" stroke="#1e293b" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

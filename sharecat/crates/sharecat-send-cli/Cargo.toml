@@ -1,0 +1,17 @@
+[package]
+name = "sharecat-send-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "sharecat-send-cli"
+path = "src/main.rs"
+
+[dependencies]
+sharecat-core = { path = "../sharecat-core" }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-log = "0.2"
+serde_json = { workspace = true }
