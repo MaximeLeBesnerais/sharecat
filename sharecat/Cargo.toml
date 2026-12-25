@@ -10,7 +10,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-authors = ["drie"]
+authors = ["MaximeLeBesnerais"]
 
 [workspace.dependencies]
 # Async runtime

@@ -14,13 +14,17 @@ It will refuse to overwrite links belonging to another checkout.
 Turn off the VPN manually before sharing. Wi-Fi may disconnect during a
 transfer. Use the simulated backend described in the desktop guide for UI tests.
 
+## Download
+
+Download the latest Linux x86_64 binary release from the [GitHub Releases](https://github.com/MaximeLeBesnerais/ShareCat/releases/latest) page.
+
 ## Tested devices
 
 - Xiaomi 17 Ultra (CN Version) — stock HyperOS
 
 ## License and credits
 
-MIT © 2026 maxime <maxime.le-besnerais@epitech.eu>. See [LICENSE](LICENSE).
+MIT © 2026 MaximeLeBesnerais <maxime.le-besnerais@epitech.eu>. See [LICENSE](LICENSE).
 
 This project is built on the work of two open-source projects:
 

@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libdbus-1-dev pkg-config xvfb gjs \
+            desktop-file-utils python3-gi gir1.2-nautilus-4.0 nodejs
+
+      - name: Build backend
+        working-directory: sharecat
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked -p sharecat-headless -p sharecat-send-cli
+
+      - name: Build GTK app
+        working-directory: sharecat-gtk
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+
+      - name: Run offline integration checks
+        run: |
+          set -e
+          mkdir -p sharecat/.temp
+          (cd sharecat && /usr/bin/python3 -B scripts/test_sharectl.py)
+          (cd sharecat-gtk && /usr/bin/python3 -B tests/nautilus_menu.py)
+          for case in accept decline cancel; do
+            (cd sharecat-gtk && gjs -m tests/listener.js "$case")
+          done
+          (cd sharecat-gtk && MOCK_VPN=1 gjs -m tests/listener.js blocked)
+          (cd sharecat-gtk && node tests/tile.mjs)
+          (cd sharecat-gtk && desktop-file-validate sharecat.desktop)
+          (cd sharecat-gtk && \
+            xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+              env GDK_BACKEND=x11 GTK_A11Y=none NO_AT_BRIDGE=1 \
+              cargo test --release --locked picker_with_sample_backend -- --ignored)
+
+      - name: Package binary release
+        run: |
+          set -e
+          NAME=sharecat-linux-x86_64
+          ROOT="package/$NAME"
+          mkdir -p "$ROOT/sharecat/target/release" \
+                   "$ROOT/sharecat-gtk/target/release" \
+                   "$ROOT/sharecat-gtk/desktop/quick-settings" \
+                   dist
+          cp sharecat/sharectl "$ROOT/sharecat/sharectl"
+          chmod +x "$ROOT/sharecat/sharectl"
+          cp sharecat/target/release/sharecat-headless "$ROOT/sharecat/target/release/"
+          cp sharecat/target/release/sharecat-send-cli "$ROOT/sharecat/target/release/"
+          cp sharecat-gtk/target/release/sharecat-gtk "$ROOT/sharecat-gtk/target/release/"
+          cp sharecat-gtk/sharecat.desktop "$ROOT/sharecat-gtk/"
+          cp sharecat-gtk/desktop/install.py "$ROOT/sharecat-gtk/desktop/"
+          cp sharecat-gtk/desktop/sharecat.py "$ROOT/sharecat-gtk/desktop/"
+          cp sharecat-gtk/desktop/quick-settings/extension.js \
+             sharecat-gtk/desktop/quick-settings/listener.js \
+             sharecat-gtk/desktop/quick-settings/metadata.json \
+             "$ROOT/sharecat-gtk/desktop/quick-settings/"
+          cp LICENSE README.md "$ROOT/"
+          printf '%s\n' "${GITHUB_REF_NAME}" > "$ROOT/VERSION"
+          tar -C package -czf "dist/$NAME.tar.gz" "$NAME"
+          (cd dist && sha256sum "$NAME.tar.gz" > SHA256SUMS)
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/sharecat-linux-x86_64.tar.gz \
+            dist/SHA256SUMS \
+            --title "ShareCat ${GITHUB_REF_NAME}" \
+            --notes "ShareCat binary release ${GITHUB_REF_NAME} for Linux x86_64."

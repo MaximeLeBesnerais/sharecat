@@ -3,7 +3,7 @@ name = "sharecat-gtk"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-authors = ["maxime <maxime.le-besnerais@epitech.eu>"]
+authors = ["MaximeLeBesnerais <maxime.le-besnerais@epitech.eu>"]
 description = "Simple GTK4 desktop app for Xiaomi Share (MTA v1) on Linux"
 
 [dependencies]
