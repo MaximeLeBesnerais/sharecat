@@ -16,8 +16,12 @@ use gtk::{
 use gtk4 as gtk;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
@@ -119,6 +123,11 @@ enum UiMsg {
         kind: CmdKind,
         result: Result<Vec<Value>, String>,
     },
+    UpdateAvailable(String),
+    UpdateDownload {
+        version: String,
+        result: Result<(), String>,
+    },
 }
 
 struct State {
@@ -201,6 +210,210 @@ impl State {
 }
 
 // ---------------------------------------------------------------------------
+// In-app updates
+// ---------------------------------------------------------------------------
+
+const LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/MaximeLeBesnerais/sharecat/releases/latest";
+const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim();
+    let s = s
+        .strip_prefix('v')
+        .or_else(|| s.strip_prefix('V'))
+        .unwrap_or(s);
+    let core = s.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    Some(parse_version(a)?.cmp(&parse_version(b)?))
+}
+
+fn version_display(raw: &str) -> Option<String> {
+    let (major, minor, patch) = parse_version(raw)?;
+    Some(format!("v{major}.{minor}.{patch}"))
+}
+
+fn update_is_newer(current: &str, latest: &str) -> bool {
+    matches!(compare_versions(latest, current), Some(Ordering::Greater))
+}
+
+fn ignored_suppresses(latest: &str, ignored: Option<&str>) -> bool {
+    let Some(ignored) = ignored else {
+        return false;
+    };
+    matches!(
+        compare_versions(latest, ignored),
+        Some(Ordering::Less | Ordering::Equal)
+    )
+}
+
+fn should_notify_update(current: &str, latest: &str, ignored: Option<&str>) -> bool {
+    update_is_newer(current, latest) && !ignored_suppresses(latest, ignored)
+}
+
+fn parse_latest_tag(body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let tag = value.get("tag_name")?.as_str()?.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+fn parse_ignored_update(data: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(data).ok()?;
+    let version = value.get("ignored_version")?.as_str()?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+fn config_base_dir() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            return Some(PathBuf::from(xdg));
+        }
+    }
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".config"))
+}
+
+fn ignored_update_path() -> Option<PathBuf> {
+    Some(
+        config_base_dir()?
+            .join("mta-share")
+            .join("ignored-update.json"),
+    )
+}
+
+fn load_ignored_version_from(path: &Path) -> Option<String> {
+    let data = std::fs::read_to_string(path).ok()?;
+    parse_ignored_update(&data)
+}
+
+fn save_ignored_version_to(path: &Path, version: &str) -> Result<(), String> {
+    let Some(parent) = path.parent() else {
+        return Err("Invalid config path".to_string());
+    };
+    std::fs::create_dir_all(parent).map_err(|e| format!("Couldn't create config folder: {e}"))?;
+    let payload = serde_json::json!({ "ignored_version": version }).to_string();
+    let tmp = path.with_extension("json.tmp");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("Couldn't save ignored update: {e}"))?;
+    file.write_all(payload.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("Couldn't save ignored update: {e}"))?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|e| format!("Couldn't save ignored update: {e}"))
+}
+
+fn fetch_latest_release_tag() -> Option<String> {
+    let curl = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "10",
+            "--connect-timeout",
+            "5",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: sharecat-gtk",
+            LATEST_RELEASE_URL,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    if let Ok(out) = curl {
+        if out.status.success() {
+            if let Some(tag) = parse_latest_tag(&out.stdout) {
+                return Some(tag);
+            }
+        }
+    }
+    let wget = Command::new("wget")
+        .args([
+            "-qO-",
+            "--timeout=10",
+            "--header=Accept: application/vnd.github+json",
+            "--header=User-Agent: sharecat-gtk",
+            LATEST_RELEASE_URL,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !wget.status.success() {
+        return None;
+    }
+    parse_latest_tag(&wget.stdout)
+}
+
+fn updater_path() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("bin")
+                .join("sharecat-auto-update")
+        })
+}
+
+fn installed_runtime_version() -> Option<String> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    std::fs::read_to_string(
+        PathBuf::from(home)
+            .join(".local/lib/sharecat/current/VERSION"),
+    )
+    .ok()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty())
+}
+
+fn run_updater(target_version: &str) -> Result<(), String> {
+    let Some(path) = updater_path().filter(|p| p.is_file()) else {
+        return Err(
+            "The ShareCat updater isn't installed at ~/.local/bin/sharecat-auto-update.".into(),
+        );
+    };
+    let output = Command::new(&path)
+        .stdin(Stdio::null())
+        .env("SHARECAT_UPDATER_GUI", "1")
+        .output()
+        .map_err(|e| format!("Couldn't start the updater: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map(str::trim)
+            .unwrap_or("");
+        if !detail.is_empty() {
+            let detail: String = sanitize_detail(detail).chars().take(240).collect();
+            return Err(format!("The updater failed: {detail}"));
+        }
+        return Err("The updater exited with an error.".to_string());
+    }
+    match installed_runtime_version() {
+        Some(installed) if !update_is_newer(target_version, &installed) => Ok(()),
+        _ => Err("The update wasn't installed. Please try again.".to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------
 
@@ -214,6 +427,14 @@ struct Widgets {
     status_bar: GtkBox,
     status_spinner: Spinner,
     status_label: Label,
+
+    // update banner
+    update_banner: GtkBox,
+    update_label: Label,
+    update_status: Label,
+    update_download_btn: Button,
+    update_ignore_btn: Button,
+    update_restart_btn: Button,
 
     // home
     home_name: Label,
@@ -309,6 +530,8 @@ struct App {
     next_op_id: Cell<u64>,
     updating_iface: Cell<bool>,
     updating_lists: Cell<bool>,
+    update_version: RefCell<Option<String>>,
+    update_busy: Cell<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1257,6 +1480,12 @@ fn build_ui(app: &Application, compact: bool) -> (Widgets, Stack) {
         status_bar: GtkBox::new(Orientation::Horizontal, 8),
         status_spinner: Spinner::new(),
         status_label: Label::new(Some("Ready")),
+        update_banner: GtkBox::new(Orientation::Vertical, 8),
+        update_label: Label::new(None),
+        update_status: Label::new(None),
+        update_download_btn: Button::new(),
+        update_ignore_btn: Button::new(),
+        update_restart_btn: Button::new(),
         home_name: Label::new(None),
         home_mode: Label::new(None),
         home_folder: Label::new(None),
@@ -1379,7 +1608,47 @@ fn build_ui(app: &Application, compact: bool) -> (Widgets, Stack) {
     status_bar.set_visible(false);
     w.status_bar = status_bar.clone();
 
+    // Update banner — hidden unless a newer GitHub release is available
+    let update_banner = styled(GtkBox::new(Orientation::Vertical, 8), &["update-banner"]);
+    update_banner.set_margin_top(10);
+    update_banner.set_margin_start(16);
+    update_banner.set_margin_end(16);
+    let update_top = GtkBox::new(Orientation::Horizontal, 10);
+    let update_icon = Image::from_icon_name("software-update-available-symbolic");
+    update_icon.set_pixel_size(18);
+    update_icon.set_valign(Align::Center);
+    styled(update_icon.clone(), &["update-icon"]);
+    update_top.append(&update_icon);
+    w.update_label = wrap_label("", &["small"]);
+    w.update_label.set_hexpand(true);
+    w.update_label.set_valign(Align::Center);
+    update_top.append(&w.update_label);
+    update_banner.append(&update_top);
+    let update_actions = GtkBox::new(Orientation::Horizontal, 8);
+    w.update_status = wrap_label("", &["small", "muted"]);
+    w.update_status.set_hexpand(true);
+    w.update_status.set_valign(Align::Center);
+    w.update_status.set_visible(false);
+    update_actions.append(&w.update_status);
+    w.update_restart_btn = button_with_label("Restart", &["small-button", "suggested-action"]);
+    w.update_restart_btn.set_visible(false);
+    update_actions.append(&w.update_restart_btn);
+    w.update_download_btn = button_with_label("Download", &["small-button"]);
+    w.update_download_btn.set_valign(Align::Center);
+    w.update_download_btn
+        .set_tooltip_text(Some("Download and install the new release"));
+    update_actions.append(&w.update_download_btn);
+    w.update_ignore_btn = button_with_label("Ignore until next", &["small-button", "flat"]);
+    w.update_ignore_btn.set_valign(Align::Center);
+    w.update_ignore_btn
+        .set_tooltip_text(Some("Hide this version until a newer release exists"));
+    update_actions.append(&w.update_ignore_btn);
+    update_banner.append(&update_actions);
+    update_banner.set_visible(false);
+    w.update_banner = update_banner.clone();
+
     let outer = GtkBox::new(Orientation::Vertical, 0);
+    outer.append(&w.update_banner);
     outer.append(&stack);
     outer.append(&status_bar);
     window.set_child(Some(&outer));
@@ -1403,6 +1672,8 @@ impl App {
             next_op_id: Cell::new(1),
             updating_iface: Cell::new(false),
             updating_lists: Cell::new(false),
+            update_version: RefCell::new(None),
+            update_busy: Cell::new(false),
         });
         *app.me.borrow_mut() = Rc::downgrade(&app);
         app.wire();
@@ -1415,6 +1686,24 @@ impl App {
         });
         // Initial loading: read-only status/settings/bonds; never start a listener.
         app.refresh_all();
+        // Check the latest GitHub release in the background; failures stay silent.
+        let update_tx = app.ui_tx.clone();
+        std::thread::spawn(move || {
+            let Some(tag) = fetch_latest_release_tag() else {
+                return;
+            };
+            if !update_is_newer(CURRENT_VERSION, &tag) {
+                return;
+            }
+            let ignored = ignored_update_path().and_then(|p| load_ignored_version_from(&p));
+            if !should_notify_update(CURRENT_VERSION, &tag, ignored.as_deref()) {
+                return;
+            }
+            let Some(version) = version_display(&tag) else {
+                return;
+            };
+            let _ = update_tx.send(UiMsg::UpdateAvailable(version));
+        });
         app
     }
 
@@ -1457,6 +1746,19 @@ impl App {
         let app = self.clone();
         self.w.home_check_btn.connect_clicked(move |_| {
             app.check_vpn();
+        });
+
+        let app = self.clone();
+        self.w.update_download_btn.connect_clicked(move |_| {
+            app.start_update_download();
+        });
+        let app = self.clone();
+        self.w.update_ignore_btn.connect_clicked(move |_| {
+            app.ignore_update();
+        });
+        let app = self.clone();
+        self.w.update_restart_btn.connect_clicked(move |_| {
+            app.restart_for_update();
         });
 
         self.wire_send();
@@ -1583,6 +1885,145 @@ impl App {
                 }
             }
             UiMsg::Cmd { kind, result } => self.handle_cmd(kind, result),
+            UiMsg::UpdateAvailable(version) => self.show_update_banner(version),
+            UiMsg::UpdateDownload { version, result } => {
+                self.finish_update_download(version, result)
+            }
+        }
+    }
+
+    fn set_update_status(&self, text: &str, tone: &str) {
+        for c in ["muted", "label-ok", "label-error"] {
+            self.w.update_status.remove_css_class(c);
+        }
+        if !tone.is_empty() {
+            self.w.update_status.add_css_class(tone);
+        }
+        self.w.update_status.set_text(text);
+        self.w.update_status.set_visible(!text.is_empty());
+    }
+
+    fn show_update_banner(&self, version: String) {
+        let ignored = ignored_update_path().and_then(|p| load_ignored_version_from(&p));
+        if ignored_suppresses(&version, ignored.as_deref()) {
+            return;
+        }
+        *self.update_version.borrow_mut() = Some(version.clone());
+        self.w
+            .update_label
+            .set_text(&format!("Update available — ShareCat {version} is available."));
+        self.w.update_download_btn.set_label("Download");
+        self.w.update_download_btn.set_sensitive(true);
+        self.w.update_download_btn.set_visible(true);
+        self.w.update_ignore_btn.set_sensitive(true);
+        self.w.update_ignore_btn.set_visible(true);
+        self.w.update_restart_btn.set_visible(false);
+        self.set_update_status("", "");
+        self.w.update_banner.set_visible(true);
+    }
+
+    fn ignore_update(&self) {
+        let Some(version) = self.update_version.borrow().clone() else {
+            self.w.update_banner.set_visible(false);
+            return;
+        };
+        let Some(path) = ignored_update_path() else {
+            self.set_update_status("Couldn't save your choice: no config folder.", "label-error");
+            return;
+        };
+        match save_ignored_version_to(&path, &version) {
+            Ok(()) => {
+                self.w.update_banner.set_visible(false);
+            }
+            Err(e) => {
+                self.set_update_status(&format!("Couldn't save your choice: {e}"), "label-error");
+            }
+        }
+    }
+
+    fn start_update_download(&self) {
+        if self.update_busy.get() {
+            return;
+        }
+        let Some(version) = self.update_version.borrow().clone() else {
+            return;
+        };
+        self.update_busy.set(true);
+        self.w.update_download_btn.set_sensitive(false);
+        self.w.update_ignore_btn.set_sensitive(false);
+        self.w.update_download_btn.set_label("Downloading…");
+        self.set_update_status("Downloading update in the background…", "muted");
+        let tx = self.ui_tx.clone();
+        std::thread::spawn(move || {
+            let result = run_updater(&version);
+            let _ = tx.send(UiMsg::UpdateDownload { version, result });
+        });
+    }
+
+    fn finish_update_download(&self, version: String, result: Result<(), String>) {
+        self.update_busy.set(false);
+        match result {
+            Ok(()) => {
+                self.w.update_label.set_text(&format!(
+                    "Update installed — restart ShareCat to use {version}."
+                ));
+                self.w.update_ignore_btn.set_visible(false);
+                self.w.update_download_btn.set_visible(false);
+                self.set_update_status("", "");
+                if self.w.compact {
+                    self.w.update_restart_btn.set_visible(false);
+                    self.set_update_status("Restart ShareCat to use the update.", "label-ok");
+                } else {
+                    self.w.update_restart_btn.set_visible(true);
+                }
+            }
+            Err(e) => {
+                self.w.update_download_btn.set_label("Download");
+                self.w.update_download_btn.set_sensitive(true);
+                self.w.update_ignore_btn.set_sensitive(true);
+                self.set_update_status(&e, "label-error");
+            }
+        }
+    }
+
+    fn restart_for_update(&self) {
+        if self.state.borrow().op.is_some() {
+            self.set_update_status(
+                "Finish the current transfer before restarting.",
+                "label-error",
+            );
+            return;
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => {
+                self.set_update_status(
+                    &format!("Couldn't restart automatically: {e}"),
+                    "label-error",
+                );
+                return;
+            }
+        };
+        // Start the replacement after this single-instance window has exited.
+        let spawn = Command::new("sh")
+            .arg("-c")
+            .arg("sleep 0.4; exec \"$1\"")
+            .arg("sh")
+            .arg(&exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawn {
+            Ok(_) => {
+                self.w.window.close();
+            }
+            Err(e) => {
+                self.set_update_status(
+                    &format!("Couldn't restart automatically: {e}"),
+                    "label-error",
+                );
+            }
         }
     }
 
@@ -4006,5 +4447,89 @@ mod smoke {
         );
         single_window();
         ui.w.window.close();
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn version_comparison_is_numeric() {
+        assert_eq!(compare_versions("v0.10.0", "v0.9.9"), Some(Ordering::Greater));
+        assert_eq!(compare_versions("v1.0.0", "v0.99.99"), Some(Ordering::Greater));
+        assert_eq!(compare_versions("v0.1.0", "v0.1.0"), Some(Ordering::Equal));
+        assert_eq!(compare_versions("0.2.0", "v0.2.0"), Some(Ordering::Equal));
+        assert_eq!(compare_versions("v0.1.0", "v0.1.1"), Some(Ordering::Less));
+        assert_eq!(compare_versions("v1.2.3-rc1", "v1.2.3"), Some(Ordering::Equal));
+        assert_eq!(compare_versions("nightly", "v1.0.0"), None);
+        assert_eq!(compare_versions("v1.2", "v1.2.0"), None);
+        assert!(!update_is_newer("0.1.0", "v0.1.0"));
+        assert!(update_is_newer("0.1.0", "v0.2.0"));
+        assert_eq!(version_display("v0.2.0"), Some("v0.2.0".to_string()));
+        assert_eq!(version_display("0.2.0"), Some("v0.2.0".to_string()));
+    }
+
+    #[test]
+    fn ignored_version_hides_until_newer_release() {
+        assert!(!ignored_suppresses("v0.2.0", None));
+        assert!(ignored_suppresses("v0.2.0", Some("v0.2.0")));
+        assert!(ignored_suppresses("v0.2.0", Some("0.2.0")));
+        assert!(ignored_suppresses("v0.2.0", Some("v0.3.0")));
+        assert!(!ignored_suppresses("v0.10.0", Some("v0.9.0")));
+        assert!(!ignored_suppresses("v0.2.0", Some("v0.1.9")));
+        assert!(!ignored_suppresses("v0.2.0", Some("nonsense")));
+
+        assert!(should_notify_update("0.1.0", "v0.2.0", None));
+        assert!(!should_notify_update("0.1.0", "v0.2.0", Some("v0.2.0")));
+        assert!(should_notify_update("0.1.0", "v0.3.0", Some("v0.2.0")));
+        assert!(!should_notify_update("0.1.0", "v0.1.0", None));
+        assert!(!should_notify_update("0.1.0", "v0.1.1", Some("v0.2.0")));
+        assert!(!should_notify_update("0.2.0", "v0.2.0", None));
+    }
+
+    #[test]
+    fn parses_latest_release_and_ignored_state() {
+        assert_eq!(
+            parse_latest_tag(br#"{"tag_name":" v0.2.0 ","name":"ShareCat"}"#),
+            Some("v0.2.0".to_string())
+        );
+        assert_eq!(parse_latest_tag(br#"{"message":"rate limited"}"#), None);
+        assert_eq!(parse_latest_tag(b"not json"), None);
+        assert_eq!(
+            parse_ignored_update(r#"{"ignored_version":"v0.2.0"}"#),
+            Some("v0.2.0".to_string())
+        );
+        assert_eq!(parse_ignored_update(r#"{"ignored_version":"  "}"#), None);
+        assert_eq!(parse_ignored_update("{}"), None);
+        assert_eq!(parse_ignored_update("broken"), None);
+    }
+
+    #[test]
+    fn ignored_state_round_trips_on_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "sharecat-update-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("mta-share").join("ignored-update.json");
+        assert_eq!(load_ignored_version_from(&path), None);
+        save_ignored_version_to(&path, "v0.2.0").unwrap();
+        assert_eq!(
+            load_ignored_version_from(&path),
+            Some("v0.2.0".to_string())
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(mode.mode() & 0o777, 0o600);
+        save_ignored_version_to(&path, "v0.3.0").unwrap();
+        assert_eq!(
+            load_ignored_version_from(&path),
+            Some("v0.3.0".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

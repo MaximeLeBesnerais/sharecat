@@ -126,6 +126,19 @@ button.detail-action { padding: 0; border: none; }
 
 /* ---------- status pills ---------- */
 
+/* ---------- update banner ---------- */
+
+.update-banner {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background-color: alpha(@xs_accent, 0.12);
+  border: 1px solid alpha(@xs_accent, 0.38);
+}
+
+.update-icon {
+  color: mix(@xs_accent, @theme_fg_color, 0.42);
+}
+
 .status-pill {
   border-radius: 999px;
   padding: 3px 11px;
