@@ -12,6 +12,20 @@ The project is installed in this user's home directory. After saving your work, 
 gnome-extensions enable sharecat@local
 ```
 
+**Sending needs one administrator setup.** Creating the Wi-Fi Direct hotspot
+(`wpa_cli`), assigning the local address (`ip`) and running DHCP (`dnsmasq`)
+require root/CAP_NET_ADMIN; receiving only uses NetworkManager and needs no
+privileges. Install the project-provided, narrowly scoped sudoers rule once:
+
+```sh
+sudo ./sharecat/scripts/install-privileged.sh "$USER"
+# or from an installed release:
+sudo ~/.local/bin/sharecat-install-privileged
+```
+
+The rule is stored at `/etc/sudoers.d/sharecat` and survives ShareCat updates
+and reboots. Remove it with `sudo ~/.local/bin/sharecat-install-privileged --uninstall`.
+
 Disconnect the VPN yourself before sharing and reconnect it afterward. The desktop entry points never pause a VPN. The backend refuses startup when it detects an active VPN or unmanaged tunnel, even if the earlier UI check succeeded. An unrecognized VPN can escape detection, and this check cannot stop a VPN from reconnecting mid-transfer.
 
 - **Receive** — Click the tile once. Wait for “Ready to receive”, select this PC on the phone, and accept or decline the notification within 45 seconds. If you explicitly enabled owner mode, only the verified bonded owner can send, with no approval prompt. One session receives one transfer. Tap again to stop. If the banner is hidden, open the arrow beside the tile to accept or decline the pending offer.
@@ -33,7 +47,7 @@ cargo build --release --locked
 /usr/bin/python3 desktop/install.py
 ```
 
-The installer adds the GNOME extension, the Nautilus provider and the GTK executable link. It does not restart services or enable the extension. To hide the tile run `gnome-extensions disable sharecat@local`.
+The installer adds the GNOME extension, the Nautilus provider and the GTK executable link, and tries to enable the extension. Sign out and back in if the tile is not visible yet. To hide the tile run `gnome-extensions disable sharecat@local`.
 
 ## Offline checks
 

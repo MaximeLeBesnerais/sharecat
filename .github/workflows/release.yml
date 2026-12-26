@@ -60,11 +60,14 @@ jobs:
           NAME=sharecat-linux-x86_64
           ROOT="package/$NAME"
           mkdir -p "$ROOT/sharecat/target/release" \
+                   "$ROOT/sharecat/scripts" \
                    "$ROOT/sharecat-gtk/target/release" \
                    "$ROOT/sharecat-gtk/desktop/quick-settings" \
                    dist
           cp sharecat/sharectl "$ROOT/sharecat/sharectl"
           chmod +x "$ROOT/sharecat/sharectl"
+          cp sharecat/scripts/install-privileged.sh "$ROOT/sharecat/scripts/install-privileged.sh"
+          chmod +x "$ROOT/sharecat/scripts/install-privileged.sh"
           cp sharecat/target/release/sharecat-headless "$ROOT/sharecat/target/release/"
           cp sharecat/target/release/sharecat-send-cli "$ROOT/sharecat/target/release/"
           cp sharecat-gtk/target/release/sharecat-gtk "$ROOT/sharecat-gtk/target/release/"

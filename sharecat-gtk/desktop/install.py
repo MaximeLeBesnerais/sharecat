@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install user-local desktop entry points. Does not launch or enable them."""
+"""Install user-local desktop entry points and enable the Quick Settings tile."""
 import json
 import os
 from pathlib import Path
@@ -37,4 +37,12 @@ entry.parent.mkdir(parents=True,exist_ok=True)
 launcher = Path.home()/'.local/bin/sharecat-gtk'
 template = (root/'sharecat.desktop').read_text()
 entry.write_text(template.replace('Exec=sharecat-gtk', f'Exec="{launcher}"'))
-print(f'Installed {uuid} and the Files action. After signing in again run gnome-extensions enable {uuid}')
+# Enable the extension for the current GNOME Shell session when possible.
+import subprocess
+try:
+    subprocess.run(['gnome-extensions', 'enable', uuid], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+except OSError:
+    pass
+print(f'Installed and enabled {uuid} and the Files action. Sign out and back in if the tile is not visible yet.')
+print('For Send, install the one-time privileged helper: sudo sharecat/scripts/install-privileged.sh "$USER"')

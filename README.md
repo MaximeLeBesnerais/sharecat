@@ -21,6 +21,7 @@ Download the latest Linux x86_64 binary release from the [GitHub Releases](https
 ## Tested devices
 
 - Xiaomi 17 Ultra (CN Version) — stock HyperOS
+- Xiaomi 15 (CN Version) — stock HyperOS (rotating BLE private address)
 
 ## License and credits
 

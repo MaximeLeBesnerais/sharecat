@@ -32,6 +32,7 @@ const GO_IP: &str = "192.168.49.1";
 const GO_CIDR: &str = "192.168.49.1/24";
 const GO_DHCP_RANGE: &str = "192.168.49.2,192.168.49.254,12h";
 const GO_FREQ_MHZ: u32 = 2412;
+const GO_FREQ_MHZ_5G: u32 = 5180;
 
 /// WiFi P2P 配置
 pub struct P2pConfig {
@@ -194,12 +195,28 @@ impl WiFiP2pSender {
         // Let any in-progress scan settle; wpa_supplicant starts GO after scan.
         tokio::time::sleep(Duration::from_millis(2500)).await;
 
-        // 3. Start autonomous GO.
-        let freq_arg = format!("freq={GO_FREQ_MHZ}");
+        // 3. Start autonomous GO (prefer 5 GHz when the user/peer chose it,
+        //    falling back to 2.4 GHz if the adapter or regulatory domain refuses).
+        let mut go_freq = if self.config.use_5ghz {
+            GO_FREQ_MHZ_5G
+        } else {
+            GO_FREQ_MHZ
+        };
+        let mut freq_arg = format!("freq={go_freq}");
         let mut add_out = wpa_cli(&p2p_dev, &["p2p_group_add", &freq_arg]).await?;
         if !add_out.is_ok() {
             // Retry once; occasionally the first command races an ongoing scan.
             tokio::time::sleep(Duration::from_millis(800)).await;
+            add_out = wpa_cli(&p2p_dev, &["p2p_group_add", &freq_arg]).await?;
+        }
+        if !add_out.is_ok() && go_freq != GO_FREQ_MHZ {
+            warn!(
+                "5 GHz P2P GO failed, retrying on 2.4 GHz: {}",
+                add_out.stderr.trim()
+            );
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            go_freq = GO_FREQ_MHZ;
+            freq_arg = format!("freq={go_freq}");
             add_out = wpa_cli(&p2p_dev, &["p2p_group_add", &freq_arg]).await?;
         }
         if !add_out.is_ok() {
@@ -235,7 +252,7 @@ impl WiFiP2pSender {
             })
             .ok_or_else(|| anyhow!("could not determine GO device address"))?;
 
-        info!("P2P GO active: ssid='{ssid}' freq={GO_FREQ_MHZ} iface={iface} mac={mac}");
+        info!("P2P GO active: ssid='{ssid}' freq={go_freq} iface={iface} mac={mac}");
 
         // 4. Assign 192.168.49.1/24 and make sure the link is up.
         let _ = sudo(&["ip", "link", "set", "dev", &iface, "up"]).await;
@@ -308,7 +325,7 @@ impl WiFiP2pSender {
             iface,
             ip: GO_IP.to_string(),
             port,
-            freq_mhz: GO_FREQ_MHZ,
+            freq_mhz: go_freq,
             session_dir,
         })
     }

@@ -294,6 +294,7 @@ impl Sender {
                     &go.psk,
                     &go.mac,
                     go.port,
+                    go.freq_mhz,
                     STAGE2_GATT_GRACE,
                     None,
                 )
@@ -307,6 +308,7 @@ impl Sender {
                     &go.psk,
                     &go.mac,
                     go.port,
+                    go.freq_mhz,
                     STAGE2_GATT_GRACE,
                     None,
                 )
@@ -451,6 +453,7 @@ async fn write_stage1(
         psk,
         &go.mac,
         go.port,
+        go.freq_mhz,
         Duration::ZERO,
         None,
     )

@@ -735,7 +735,10 @@ fn send_stage(message: &str) -> &str {
         ("准备发送", "Preparing…"),
         ("打包文件", "Packing files…"),
         ("服务器启动于端口", "Ready to connect"),
-        ("连接手机蓝牙", "Connecting over Bluetooth…"),
+        (
+            "连接手机蓝牙",
+            "Connecting over Bluetooth — accept pairing on your phone if asked…",
+        ),
         ("创建 Wi-Fi Direct", "Starting Wi-Fi Direct…"),
         ("热点已创建", "Wi-Fi Direct ready"),
         ("小米设备预热", "Preparing the phone connection…"),
@@ -1459,8 +1462,8 @@ fn build_ui(app: &Application, compact: bool) -> (Widgets, Stack) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title(APP_TITLE)
-        .default_width(if compact { 460 } else { 590 })
-        .default_height(if compact { 516 } else { 550 })
+        .default_width(if compact { 500 } else { 760 })
+        .default_height(if compact { 560 } else { 680 })
         .build();
 
     let stack = Stack::builder()
@@ -2749,9 +2752,8 @@ impl App {
                 self.w
                     .send_5ghz_check
                     .set_sensitive(!busy && dev.supports_5ghz);
-                if !dev.supports_5ghz {
-                    self.w.send_5ghz_check.set_active(false);
-                }
+                // Auto-select faster 5 GHz when the selected phone supports it.
+                self.w.send_5ghz_check.set_active(dev.supports_5ghz);
             }
         } else {
             self.w.send_selected_label.set_text("No phone selected.");

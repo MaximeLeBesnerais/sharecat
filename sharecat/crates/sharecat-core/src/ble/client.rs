@@ -13,7 +13,7 @@ use crate::wifi::P2pInfo;
 use log::{debug, info, warn};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 use zbus::proxy;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
@@ -267,13 +267,14 @@ impl GattSession {
         psk: &str,
         mac: &str,
         port: u16,
+        freq_mhz: u32,
     ) -> anyhow::Result<(Vec<u8>, bool)> {
         let Some(pk) = peer_info
             .key
             .as_deref()
             .filter(|key| !key.trim().is_empty())
         else {
-            return build_p2p_payload(peer_info, sender_id, ssid, psk, mac, port);
+            return build_p2p_payload(peer_info, sender_id, ssid, psk, mac, port, freq_mhz);
         };
         let mut cache = self
             .p2p_cipher
@@ -292,7 +293,7 @@ impl GattSession {
             port as i32,
             public_key.clone(),
         );
-        info.freq = Some(2412);
+        info.freq = Some(freq_mhz as i32);
         info.g = Some(1);
         info.m = Some(1);
         info.p = Some(2);
@@ -307,12 +308,13 @@ impl GattSession {
         psk: &str,
         mac: &str,
         port: u16,
+        freq_mhz: u32,
         grace: Duration,
         peer_info: Option<&DeviceInfo>,
     ) -> Result<(), BleClientError> {
         let info = peer_info.unwrap_or(&self.peer_info);
         let (payload, encrypted) = self
-            .build_p2p_payload_cached(info, sender_id, ssid, psk, mac, port)
+            .build_p2p_payload_cached(info, sender_id, ssid, psk, mac, port, freq_mhz)
             .map_err(|e| BleClientError::ProtocolError(e.to_string()))?;
         info!(
             "writing CHAR_P2P: {} bytes (encrypted={encrypted}, ssid_len={}, port={port})",
@@ -366,6 +368,7 @@ fn build_p2p_payload(
     psk: &str,
     mac: &str,
     port: u16,
+    freq_mhz: u32,
 ) -> anyhow::Result<(Vec<u8>, bool)> {
     let negotiated = match peer_info.key.as_deref() {
         Some(pk) if !pk.trim().is_empty() => {
@@ -395,7 +398,7 @@ fn build_p2p_payload(
         }
     };
     let mut info = info;
-    info.freq = Some(2412);
+    info.freq = Some(freq_mhz as i32);
     info.g = Some(1);
     info.m = Some(1);
     info.p = Some(2);
@@ -507,7 +510,20 @@ impl GattConnector {
         } else {
             None
         };
-        if bonded && !rotated_identity && let (Ok(peer), Ok(ty)) = (identity.parse(), kind.parse()) {
+        // Try the kernel's direct ATT bearer to the current advertised address
+        // first. This works for both public-address phones (Xiaomi 17 Ultra)
+        // and bonded phones that rotate resolvable private addresses (Xiaomi
+        // 15), and avoids BlueZ's classic/GATT resolution quirks.
+        let direct_addr: bluer::Address = addr;
+        let direct_kind = if identity.eq_ignore_ascii_case(&direct_addr.to_string()) {
+            kind.clone()
+        } else {
+            "random".to_string()
+        };
+        if let (Ok(peer), Ok(ty)) = (
+            direct_addr.to_string().parse::<bluer::Address>(),
+            direct_kind.parse::<bluer::AddressType>(),
+        ) {
             match tokio::time::timeout(Duration::from_secs(15), async {
                 let mut busy_count = 0;
                 for attempt in 1..=4 {
@@ -666,10 +682,32 @@ impl GattConnector {
             // the LE link is paired/bonded. Our agent is already registered
             // (see register_pairing_agent above); the phone shows the confirm.
             info!("requesting LE pairing with {identity} (confirm on the phone)");
-            match tokio::time::timeout(Duration::from_secs(30), device.pair()).await {
-                Ok(Ok(())) => info!("LE pairing completed with {identity}"),
-                Ok(Err(e)) => warn!("LE pairing failed: {e}"),
-                Err(_) => warn!("LE pairing timed out; continuing with GATT discovery"),
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut pair_fut = Box::pin(device.pair());
+            loop {
+                tokio::select! {
+                    res = &mut pair_fut => {
+                        match res {
+                            Ok(()) => info!("LE pairing completed with {identity}"),
+                            Err(e) => warn!("LE pairing failed: {e}"),
+                        }
+                        break;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                        // BlueZ's Pair() can stay pending after the bond is
+                        // already created. Continue as soon as the phone
+                        // confirms so the transfer starts immediately.
+                        if device.is_paired().await.unwrap_or(false) {
+                            info!("phone confirmed pairing; continuing with {identity}");
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            break;
+                        }
+                        if Instant::now() >= deadline {
+                            warn!("LE pairing timed out; continuing with GATT discovery");
+                            break;
+                        }
+                    }
+                }
             }
         }
         drop(discovery_guard);
@@ -976,6 +1014,7 @@ impl BleClient {
                 &p2p_info.psk,
                 &p2p_info.mac,
                 p2p_info.port as u16,
+                p2p_info.freq.map(|v| v as u32).unwrap_or(2412),
                 Duration::from_millis(150),
                 None,
             )
