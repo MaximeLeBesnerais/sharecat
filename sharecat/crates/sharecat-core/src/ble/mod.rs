@@ -71,6 +71,8 @@ pub struct DeviceInfo {
     pub state: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Some generalized MTA v1 receivers omit `mac` from CHAR_STATUS.
+    #[serde(default)]
     pub mac: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cat_share: Option<i32>,
@@ -169,6 +171,17 @@ mod tests {
         assert_eq!(info.key, Some("ABC123".to_string()));
         assert_eq!(info.mac, "11:22:33:44:55:66");
         assert_eq!(info.cat_share, Some(2));
+    }
+
+    /// Generalized MTA v1 receivers may omit the legacy `mac` field.
+    #[test]
+    fn test_device_info_generalized_without_mac() {
+        let json = r#"{"state":0,"key":"ABC123","catShare":1}"#;
+        let info: DeviceInfo = serde_json::from_str(json).unwrap();
+        assert_eq!(info.state, 0);
+        assert_eq!(info.key, Some("ABC123".to_string()));
+        assert!(info.mac.is_empty());
+        assert_eq!(info.cat_share, Some(1));
     }
 
     /// 验证 DeviceInfo 可选字段处理

@@ -171,7 +171,14 @@ impl Receiver {
             self.options.output_dir.clone(),
         );
 
-        let receive_result = client.start(&adapter).await;
+        let receive_result = client.start(&adapter).await.map_err(|e| {
+            anyhow::anyhow!(
+                "connecting to sender wss://{}:{} failed: {:#}",
+                sender_ip,
+                p2p_info.port,
+                e
+            )
+        });
 
         // 断开 WiFi 并清理虚拟接口 (even if the transfer failed or was cancelled)
         let disconnect_result = wifi_receiver.disconnect().await;

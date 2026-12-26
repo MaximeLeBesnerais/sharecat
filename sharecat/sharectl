@@ -18,7 +18,7 @@ BIN = Path(__file__).resolve().parent / 'target/release'
 HOME = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config') / 'mta-share'
 CONFIG = HOME / 'config.json'
 PENDING = HOME / 'restore.json'
-ENV = dict(os.environ, LC_ALL='C', SHARECAT_EXTERNAL_VPN='1', SHARECAT_SYSTEM_AGENT='1')
+ENV = dict(os.environ, LC_ALL='C', SHARECAT_EXTERNAL_VPN='1')
 child = None
 cancelled = False
 

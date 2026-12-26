@@ -183,6 +183,10 @@ pub struct GattSession {
     status_path: String,
     p2p_path: String,
     peer_info: DeviceInfo,
+    /// Reuse one sender ECDH keypair/session cipher for every CHAR_P2P write
+    /// in this GATT session (warmup + real credentials). Some receivers cache
+    /// the sender key from the first write.
+    p2p_cipher: std::sync::Mutex<Option<(String, crate::crypto::SessionCipher)>>,
 }
 
 impl GattSession {
@@ -255,6 +259,47 @@ impl GattSession {
         Err(last_err.unwrap_or_else(|| BleClientError::ProtocolError("status read failed".into())))
     }
 
+    fn build_p2p_payload_cached(
+        &self,
+        peer_info: &DeviceInfo,
+        sender_id: &str,
+        ssid: &str,
+        psk: &str,
+        mac: &str,
+        port: u16,
+    ) -> anyhow::Result<(Vec<u8>, bool)> {
+        let Some(pk) = peer_info
+            .key
+            .as_deref()
+            .filter(|key| !key.trim().is_empty())
+        else {
+            return build_p2p_payload(peer_info, sender_id, ssid, psk, mac, port);
+        };
+        let mut cache = self
+            .p2p_cipher
+            .lock()
+            .map_err(|_| anyhow::anyhow!("p2p cipher lock poisoned"))?;
+        if cache.is_none() {
+            let (public_key, cipher) = BleSecurity::negotiate_with_peer(pk)?;
+            *cache = Some((public_key, cipher));
+        }
+        let (public_key, cipher) = cache.as_ref().expect("cipher initialized");
+        let mut info = P2pInfo::with_encryption(
+            sender_id.to_string(),
+            cipher.encrypt(ssid)?,
+            cipher.encrypt(psk)?,
+            cipher.encrypt(mac)?,
+            port as i32,
+            public_key.clone(),
+        );
+        info.freq = Some(2412);
+        info.g = Some(1);
+        info.m = Some(1);
+        info.p = Some(2);
+        info.transfer_mode = Some(0);
+        Ok((serde_json::to_vec(&info)?, true))
+    }
+
     pub async fn write_p2p(
         &self,
         sender_id: &str,
@@ -266,7 +311,8 @@ impl GattSession {
         peer_info: Option<&DeviceInfo>,
     ) -> Result<(), BleClientError> {
         let info = peer_info.unwrap_or(&self.peer_info);
-        let (payload, encrypted) = build_p2p_payload(info, sender_id, ssid, psk, mac, port)
+        let (payload, encrypted) = self
+            .build_p2p_payload_cached(info, sender_id, ssid, psk, mac, port)
             .map_err(|e| BleClientError::ProtocolError(e.to_string()))?;
         info!(
             "writing CHAR_P2P: {} bytes (encrypted={encrypted}, ssid_len={}, port={port})",
@@ -348,6 +394,12 @@ fn build_p2p_payload(
             p
         }
     };
+    let mut info = info;
+    info.freq = Some(2412);
+    info.g = Some(1);
+    info.m = Some(1);
+    info.p = Some(2);
+    info.transfer_mode = Some(0);
     let bytes = serde_json::to_vec(&info)?;
     Ok((bytes, negotiated.is_some()))
 }
@@ -439,14 +491,23 @@ impl GattConnector {
             }
         }
         let was_connected = device.is_connected().await.unwrap_or(false);
+        let path_address = device_path
+            .rsplit_once("/dev_")
+            .and_then(|(_, tail)| tail.replace('_', ":").parse::<bluer::Address>().ok());
+        // A bonded phone with a resolvable private address keeps its original
+        // RPA-derived D-Bus path, while Device1.Address is the public identity.
+        // Direct ATT cannot connect to that public identity; let BlueZ resolve
+        // the current RPA via Device1.Connect instead.
+        let rotated_identity = path_address
+            .is_some_and(|path_addr| !path_addr.to_string().eq_ignore_ascii_case(&identity));
         // Keep active scanning through connection setup. Passive controller
         // filtering can miss a bonded peer advertising under a rotated RPA.
-        let discovery_guard = if bonded {
+        let discovery_guard = if bonded || rotated_identity {
             self.adapter.discover_devices().await.ok()
         } else {
             None
         };
-        if bonded && let (Ok(peer), Ok(ty)) = (identity.parse(), kind.parse()) {
+        if bonded && !rotated_identity && let (Ok(peer), Ok(ty)) = (identity.parse(), kind.parse()) {
             match tokio::time::timeout(Duration::from_secs(15), async {
                 let mut busy_count = 0;
                 for attempt in 1..=4 {
@@ -492,6 +553,7 @@ impl GattConnector {
                         status_path: String::new(),
                         p2p_path: String::new(),
                         peer_info,
+                        p2p_cipher: std::sync::Mutex::new(None),
                     });
                 }
                 Ok(Err(e)) => warn!("direct ATT failed: {e:#}. Trying BlueZ"),
@@ -515,6 +577,51 @@ impl GattConnector {
             ]);
             proxy.connect_device(props).await
         };
+        if rotated_identity {
+            let rpa = path_address
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| identity.clone());
+            info!("opening LE link to RPA {rpa} (bonded identity {identity}, path {device_path})");
+            let rpa_connect = async {
+                let proxy = LeAdapterProxy::builder(&self.zbus)
+                    .path(format!("/org/bluez/{}", self.adapter_name))?
+                    .build()
+                    .await?;
+                let props = HashMap::from([
+                    (
+                        "Address".into(),
+                        OwnedValue::try_from(Value::from(rpa.clone()))?,
+                    ),
+                    (
+                        "AddressType".into(),
+                        OwnedValue::try_from(Value::from("random"))?,
+                    ),
+                ]);
+                proxy.connect_device(props).await
+            };
+            match tokio::time::timeout(Duration::from_secs(18), rpa_connect).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    warn!("LE ConnectDevice({rpa}): {e}; trying Device1.Connect");
+                    match tokio::time::timeout(Duration::from_secs(15), device.connect()).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            return Err(BleClientError::ConnectionFailed(e.to_string()));
+                        }
+                        Err(_) => {
+                            return Err(BleClientError::ConnectionFailed(format!(
+                                "LE connection to {rpa} timed out. Keep Xiaomi Share open and rescan"
+                            )));
+                        }
+                    }
+                }
+                Err(_) => {
+                    return Err(BleClientError::ConnectionFailed(format!(
+                        "LE connection to {rpa} timed out. Keep Xiaomi Share open and rescan"
+                    )));
+                }
+            }
+        } else {
         info!("opening LE link to {identity} ({kind}, path {device_path})");
         match tokio::time::timeout(Duration::from_secs(18), connect).await {
             Ok(Ok(path)) => {
@@ -553,6 +660,18 @@ impl GattConnector {
             }
             Err(_) => warn!("LE connect timed out. Checking GATT readiness"),
         }
+        }
+        if !bonded {
+            // Xiaomi/Android receivers can hide MTA GATT characteristics until
+            // the LE link is paired/bonded. Our agent is already registered
+            // (see register_pairing_agent above); the phone shows the confirm.
+            info!("requesting LE pairing with {identity} (confirm on the phone)");
+            match tokio::time::timeout(Duration::from_secs(30), device.pair()).await {
+                Ok(Ok(())) => info!("LE pairing completed with {identity}"),
+                Ok(Err(e)) => warn!("LE pairing failed: {e}"),
+                Err(_) => warn!("LE pairing timed out; continuing with GATT discovery"),
+            }
+        }
         drop(discovery_guard);
         let discovery = tokio::time::timeout(
             Duration::from_secs(40),
@@ -577,6 +696,7 @@ impl GattConnector {
             status_path,
             p2p_path,
             peer_info,
+            p2p_cipher: std::sync::Mutex::new(None),
         })
     }
 

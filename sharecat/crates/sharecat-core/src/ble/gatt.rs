@@ -32,6 +32,11 @@ impl GattHandler {
             port: encrypted_info.port,
             key: None,
             cat_share: encrypted_info.cat_share,
+            freq: encrypted_info.freq,
+            g: encrypted_info.g,
+            m: encrypted_info.m,
+            p: encrypted_info.p,
+            transfer_mode: encrypted_info.transfer_mode,
         })
     }
 

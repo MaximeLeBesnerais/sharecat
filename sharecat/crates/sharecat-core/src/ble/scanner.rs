@@ -359,9 +359,12 @@ impl ParsedAdv {
             || self.scan_name.is_some()
     }
 
-    // Device1.UUIDs includes cached services long after the phone leaves.
+    // Device1.UUIDs / ServiceData can be cached long after a bonded phone
+    // leaves, and stale RPA paths remain in BlueZ. Only a live RSSI proves the
+    // advertisement is current; otherwise a cached path can shadow the phone's
+    // current rotating address.
     fn usable_for_scan(&self) -> bool {
-        self.has_signal() && (self.rssi.is_some() || self.brand_id.is_some() || self.scan_sender.is_some())
+        self.has_signal() && self.rssi.is_some()
     }
 
     /// Parse a service-data entry, updating `self`.
@@ -402,6 +405,7 @@ struct DeviceState {
     local_name: Option<String>,
     rssi: Option<i16>,
     emitted: bool,
+    last_emitted: Option<String>,
     last_seen: Instant,
 }
 
@@ -419,6 +423,7 @@ impl DeviceState {
             local_name: None,
             rssi: None,
             emitted: false,
+            last_emitted: None,
             last_seen: Instant::now(),
         }
     }
@@ -495,6 +500,19 @@ impl DeviceState {
         } else {
             format!("{brand} device")
         }
+    }
+
+    /// Stable fingerprint of the fields the GUI displays. Brand data often
+    /// arrives in a later BlueZ property refresh than the scan-response name;
+    /// re-emit when these fields improve instead of freezing the first snapshot.
+    fn emit_fingerprint(&self) -> String {
+        format!(
+            "{}|{}|{:?}|{}",
+            self.resolved_name(),
+            self.sender_id(),
+            self.brand_id,
+            self.brand_5ghz || self.scan_5ghz
+        )
     }
 
     fn to_device(&self) -> DiscoveredDevice {
@@ -674,14 +692,19 @@ impl BleScanner {
                 .or_insert_with(|| DeviceState::new(addr));
             state.apply(&adv, now);
 
-            if state.is_complete() && !state.emitted {
-                let dev = state.to_device();
-                let dedup = dev.sender_id != "0000";
-                if !dedup || emitted_senders.insert(dev.sender_id.clone()) {
-                    state.emitted = true;
-                    if let Some(cb) = callback {
-                        debug!("Matched CatShare device: {} ({})", dev.name, addr);
-                        cb.on_device_found(dev).await;
+            if state.is_complete() {
+                let fingerprint = state.emit_fingerprint();
+                let changed = state.last_emitted.as_deref() != Some(&fingerprint);
+                if changed {
+                    let dev = state.to_device();
+                    let dedup = dev.sender_id != "0000";
+                    if state.emitted || !dedup || emitted_senders.insert(dev.sender_id.clone()) {
+                        state.emitted = true;
+                        state.last_emitted = Some(fingerprint);
+                        if let Some(cb) = callback {
+                            debug!("Matched CatShare device: {} ({})", dev.name, addr);
+                            cb.on_device_found(dev).await;
+                        }
                     }
                 }
             }
@@ -762,7 +785,7 @@ mod tests {
         assert!(adv.usable_for_scan());
         adv.rssi = None;
         adv.scan_sender = Some("abcd".into());
-        assert!(adv.usable_for_scan());
+        assert!(!adv.usable_for_scan());
     }
 
     fn hex(s: &str) -> Vec<u8> {

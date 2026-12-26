@@ -101,6 +101,19 @@ pub struct P2pInfo {
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cat_share: Option<i32>,
+    /// Generalized MTA v1 senders include the P2P group frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq: Option<i32>,
+    /// Generalized MTA v1 capability hints (observed as G=1, M=1, P=2).
+    #[serde(default, rename = "G", skip_serializing_if = "Option::is_none")]
+    pub g: Option<i32>,
+    #[serde(default, rename = "M", skip_serializing_if = "Option::is_none")]
+    pub m: Option<i32>,
+    #[serde(default, rename = "P", skip_serializing_if = "Option::is_none")]
+    pub p: Option<i32>,
+    /// Generalized MTA v1 transfer mode (observed as 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_mode: Option<i32>,
 }
 
 impl P2pInfo {
@@ -114,6 +127,11 @@ impl P2pInfo {
             port,
             key: None,
             cat_share: Some(1),
+            freq: None,
+            g: None,
+            m: None,
+            p: None,
+            transfer_mode: None,
         }
     }
 
@@ -143,6 +161,11 @@ impl P2pInfo {
             port,
             key: Some(sender_public_key),
             cat_share: Some(1),
+            freq: None,
+            g: None,
+            m: None,
+            p: None,
+            transfer_mode: None,
         }
     }
 
